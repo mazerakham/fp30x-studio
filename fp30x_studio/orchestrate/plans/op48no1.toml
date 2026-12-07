@@ -19,9 +19,18 @@
 #   min_dur / max_dur   written duration filter, in quarter notes
 #   play        instruments: "name" or {inst = "name", transpose = -12}
 #   art         legato | hold | written | short
-#               legato: each note lasts until the next onset in the layer
+#               legato: each note lasts until the next onset in its own line (same
+#                       hand, same voice; notes a min_dur/max_dur filter handed to
+#                       another layer still count), so the line never goes silent
+#                       and one hand never cuts the other short
 #               hold:   legato, and repeated same-pitch notes merge into one
 #               short:  60% of the written length for notes up to an eighth (repeated-note engines)
+#   reach       legato fills a gap up to this many quarters past the written end
+#               (default 1.0); a longer gap is a rest
+#   lowest      true: only the lowest note of each onset (a bass line out of octaves)
+#   peaks       true or { window = 4.0, within = 0 }: only the line's local high
+#               points, notes within `within` semitones of the highest note starting
+#               `window` quarters either side
 #   level       velocity multiplier against the score's dynamic (1.0 = as marked)
 #   kind        "roll" makes a timpani roll on C or G under each bass onset
 #
@@ -35,7 +44,7 @@ out_dir = "~/Music/FP-30X Studio/renders/op48no1-orchestral"
 # The first bar carries no dynamic, only "mezza voce".
 initial_dynamic = "mp"
 # The final chord is held this many times its written length (the fermata).
-final_fermata = 1.6
+final_fermata = 2.0
 
 [render]
 soundfont = "~/workspace/audio/archive/soundfont.sf3"
@@ -129,25 +138,15 @@ qpm = 36
 ramp = true          # "ritenuto", bar 50
 [[tempo]]
 at = [51, 0]
-qpm = 70
-ramp = true          # "accel." into doppio movimento
-[[tempo]]
-at = [51, 0.001]
-qpm = 100
+qpm = 66
+ramp = true          # "accel." into doppio movimento: agitato, but unhurried
 [[tempo]]
 at = [74, 0]
-qpm = 100
-[[tempo]]
-at = [75, 0]
-qpm = 82
-ramp = true          # "ritenuto", bar 74
-[[tempo]]
-at = [77, 0]
-qpm = 84
+qpm = 66
 [[tempo]]
 at = [79, 0]
-qpm = 58
-ramp = true          # closing ritardando
+qpm = 44
+ramp = true          # "ritenuto" (bar 74) broadening to the final chord
 
 # ---------------------------------------------------------------- A, bars 1-24
 # Melody: English horn, then Violins I; Cellos double an octave below through
@@ -244,7 +243,9 @@ level = 0.6
 
 # ---------------------------------------------------------------- B, bars 25-50
 # Chorale: Clarinets + Bassoons + Horns. From bar 39 the chords (8ths and
-# longer) stay with the winds and the octave runs go to the strings.
+# longer) stay with the winds and the octave runs go to the strings. The runs
+# are legato, and Cellos + Contrabasses play the whole left hand, chords too, so
+# the low line never drops out when a chord enters.
 [[layer]]
 bars = [25, 38]
 roles = ["melody"]
@@ -319,9 +320,16 @@ level = 0.85
 [[layer]]
 bars = [39, 46]
 roles = ["bass", "bass8", "accomp"]
-max_dur = 0.3
-play = ["cellos", { inst = "basses", transpose = -12 }]
-art = "written"
+play = ["cellos"]
+art = "legato"
+level = 0.95
+
+[[layer]]
+bars = [39, 46]
+roles = ["bass", "bass8", "accomp"]
+lowest = true
+play = [{ inst = "basses", transpose = -12 }]
+art = "legato"
 level = 0.95
 
 [[layer]]
@@ -329,7 +337,7 @@ bars = [41, 46]
 roles = ["inner"]
 max_dur = 0.3
 play = ["violas"]
-art = "written"
+art = "legato"
 level = 0.9
 
 [[layer]]
@@ -337,7 +345,7 @@ bars = [44, 46]
 roles = ["melody"]
 max_dur = 0.3
 play = ["violins1", "violins2"]
-art = "written"
+art = "legato"
 level = 0.9
 
 # Bars 47-49, ff: full tutti.
@@ -370,7 +378,7 @@ bars = [47, 50]
 roles = ["melody"]
 max_dur = 0.3
 play = ["violins1", { inst = "flute", transpose = 0 }]
-art = "written"
+art = "legato"
 level = 0.95
 
 [[layer]]
@@ -378,7 +386,7 @@ bars = [47, 50]
 roles = ["inner"]
 max_dur = 0.3
 play = ["violins2", "violas"]
-art = "written"
+art = "legato"
 level = 0.95
 
 [[layer]]
@@ -386,7 +394,7 @@ bars = [47, 50]
 roles = ["bass", "bass8", "accomp"]
 max_dur = 0.3
 play = ["cellos", { inst = "basses", transpose = -12 }]
-art = "written"
+art = "legato"
 level = 1.0
 
 [[layer]]
@@ -421,63 +429,79 @@ art = "legato"
 level = 0.85
 
 # ---------------------------------------------------------------- A′, bars 51-79
-# Melody: Violins I + Flute an octave above; Oboe joins at the climax.
+# The left hand's triplet arpeggio is the lead: Cellos play all of it, legato and
+# well above everything else, Bassoons double them, Contrabasses take the low
+# bass note of each figure and hold it like the pedal, Violas join an octave up
+# at the climax. The right hand's repeated chords become a soft held pad, and
+# its melody sits in Violins I under the cellos, with Flute + Oboe doubling only
+# its high points.
+[[layer]]
+bars = [51, 78]
+roles = ["bass", "bass8", "accomp"]
+play = ["cellos"]
+art = "legato"
+level = 1.35
+
+[[layer]]
+bars = [51, 78]
+roles = ["bass", "bass8", "accomp"]
+play = ["bassoon"]
+art = "legato"
+level = 1.0
+
+[[layer]]
+bars = [51, 78]
+roles = ["bass"]
+play = [{ inst = "basses", transpose = -12 }]
+art = "legato"
+reach = 2.0
+level = 1.05
+
+[[layer]]
+bars = [71, 74]
+roles = ["bass", "bass8", "accomp"]
+play = [{ inst = "violas", transpose = 12 }]
+art = "legato"
+level = 1.0
+
+# Right-hand chords: held, one note per chord tone until the harmony moves.
+[[layer]]
+bars = [51, 78]
+roles = ["inner"]
+play = ["violins2", "violas"]
+art = "hold"
+level = 0.6
+
+# Melody: Violins I, under the cellos.
 [[layer]]
 bars = [51, 78]
 roles = ["melody"]
 play = ["violins1"]
 art = "legato"
-level = 1.2
-
-[[layer]]
-bars = [51, 74]
-roles = ["melody"]
-play = [{ inst = "flute", transpose = 12 }]
-art = "legato"
 level = 0.95
 
+# Its high points only: Violins I lean on them, Flute + Oboe double them.
+[[layer]]
+bars = [51, 78]
+roles = ["melody"]
+peaks = { window = 4.0, within = 0 }
+play = ["violins1", "flute", "oboe"]
+art = "legato"
+level = 1.15
+
+# Climax (f at 71, ff at 74): Horns hold the right-hand harmony, Trumpets
+# take the melody's high points an octave down, Timpani roll.
 [[layer]]
 bars = [71, 74]
-roles = ["melody"]
-play = ["oboe"]
-art = "legato"
-level = 0.95
-
-# The engine: repeated triplet chords. RH chords -> Violins II, LH triplets -> Violas.
-[[layer]]
-bars = [51, 78]
-roles = ["inner"]
-play = ["violins2"]
-art = "short"
-level = 1.05
-
-[[layer]]
-bars = [51, 78]
-roles = ["accomp", "bass8"]
-play = ["violas"]
-art = "short"
-level = 1.05
-
-# Bass: Cellos + Contrabasses arco.
-[[layer]]
-bars = [51, 78]
-roles = ["bass"]
-play = ["cellos", { inst = "basses", transpose = -12 }]
-art = "legato"
-level = 1.05
-
-# Horns sustain the harmony (the RH chord tones, held, not re-struck).
-[[layer]]
-bars = [51, 74]
 roles = ["inner"]
 play = ["horn"]
 art = "hold"
 level = 0.55
 
-# Trumpets + Timpani at the climax only (f at 71, ff at 74).
 [[layer]]
 bars = [71, 74]
 roles = ["melody"]
+peaks = { window = 4.0, within = 0 }
 play = [{ inst = "trumpet", transpose = -12 }]
 art = "legato"
 level = 0.8

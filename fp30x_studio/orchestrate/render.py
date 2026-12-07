@@ -99,12 +99,23 @@ def levels(wav: Path, spans: list[tuple[str, float, float]]) -> list[dict]:
     return out
 
 
-def stem_levels(midi: Path, render: dict, channels: dict[str, int], workdir: Path) -> dict[str, float]:
-    """RMS (dBFS, over the time the stem is non-silent) of each instrument rendered alone.
+def _live_rms(mono: np.ndarray, block: int) -> float:
+    """RMS (dBFS) over the blocks of ``mono`` that are above -60 dBFS."""
+    k = len(mono) // block
+    blocks = np.sqrt((mono[: k * block].reshape(k, block) ** 2).mean(axis=1)) if k else np.zeros(1)
+    live = blocks[blocks > 10 ** (-60 / 20)]
+    return round(_db(float(np.sqrt((live ** 2).mean()))) if len(live) else -120.0, 1)
+
+
+def stem_levels(midi: Path, render: dict, channels: dict[str, int], workdir: Path,
+                spans: list[tuple[str, float, float]] | None = None) -> dict[str, dict[str, float]]:
+    """RMS (dBFS, over the time the stem is non-silent) of each instrument rendered alone,
+    for the whole piece (``"whole"``) and for each of ``spans`` (name, start s, end s).
 
     Uses one fluidsynth pass per instrument with every other channel's notes
     removed, at the same gain as the full mix and without normalisation, so
-    the numbers compare with each other.
+    the numbers compare with each other. A span in which the instrument is
+    silent reports -120.
     """
     import mido
     import soundfile as sf
@@ -132,10 +143,11 @@ def stem_levels(midi: Path, render: dict, channels: dict[str, int], workdir: Pat
                        check=True, capture_output=True)
         x, sr = sf.read(str(w), dtype="float64", always_2d=True)
         mono = x.mean(axis=1)
-        k = len(mono) // 2205
-        blocks = np.sqrt((mono[: k * 2205].reshape(k, 2205) ** 2).mean(axis=1)) if k else np.zeros(1)
-        live = blocks[blocks > 10 ** (-60 / 20)]
-        out[name] = round(_db(float(np.sqrt((live ** 2).mean()))) if len(live) else -120.0, 1)
+        block = sr // 10
+        res = {"whole": _live_rms(mono, block)}
+        for sec, a, b in spans or []:
+            res[sec] = _live_rms(mono[int(a * sr): int(b * sr)], block)
+        out[name] = res
         p.unlink()
         w.unlink()
     return out

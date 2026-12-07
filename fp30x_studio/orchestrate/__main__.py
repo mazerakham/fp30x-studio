@@ -78,10 +78,12 @@ def main(argv=None) -> int:
         if a.stems:
             chans = {plan.instruments[k]["name"]: plan.instruments[k]["channel"] for k in plan.instruments}
             with tempfile.TemporaryDirectory() as td:
-                report["stem_rms_dbfs"] = stem_levels(midi, plan.render, chans, Path(td))
-            print("      instrument alone (RMS while sounding, dBFS, pre-normalisation):")
+                report["stem_rms_dbfs"] = stem_levels(midi, plan.render, chans, Path(td), spans)
+            secs = ["whole"] + [n for n, _, _ in spans]
+            print("      instrument alone (RMS while sounding, dBFS, pre-normalisation; -120 = silent):")
+            print("      " + " " * 20 + "".join(f"{s:>9}" for s in secs))
             for k, v in report["stem_rms_dbfs"].items():
-                print(f"      {k:<20} {v:>7}")
+                print(f"      {k:<20}" + "".join(f"{v[s]:>9}" for s in secs))
     (out / f"{name}.report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False))
     print(f"REPORT {out / f'{name}.report.json'}")
     return 1 if empty else 0

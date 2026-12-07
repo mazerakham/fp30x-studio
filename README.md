@@ -14,7 +14,7 @@ works on any MIDI stream.
 make -C native                         # the native CoreMIDI capture tool
 ./tone strings                         # switch the piano's tone over Bluetooth MIDI; ./tone --list
 ./play song.mid --start 25             # play a multi-track MIDI file on the piano's own GM2 sounds
-.venv/bin/python -m pytest tests/ -q   # 607 tests; the ones needing real takes or a corpus skip
+.venv/bin/python -m pytest tests/ -q   # 615 tests; the ones needing real takes or a corpus skip
 ```
 
 Needs macOS, Python 3.10+ with tkinter, and `brew install fluid-synth` for rendering.
