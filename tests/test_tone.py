@@ -155,6 +155,7 @@ def test_find_tone(query, expected):
 
 @pytest.mark.parametrize("query,fragment", [
     ("organ", "matches"),
+    ("piano", "piano:1 to piano:12"),
     ("church", "matches"),
     ("stirngs", "did you mean Strings"),
     ("5", "piano:5"),
@@ -206,3 +207,91 @@ def test_cli_list(capsys):
 def test_cli_bad_name_exits_2(capsys):
     assert T.main(["kazoo"]) == 2
     assert "no tone matches" in capsys.readouterr().err
+
+
+# ----------------------------------------------- transport plumbing, faked
+
+@pytest.mark.parametrize("argv,expected", [
+    (["strings", "--transport", "coremidi"], ["strings"]),
+    (["--transport=auto", "strings", "--channel", "2"], ["strings", "--channel", "2"]),
+    (["strings"], ["strings"]),
+])
+def test_without_transport(argv, expected):
+    assert T._without_transport(argv) == expected
+
+
+@pytest.mark.parametrize("rc,expected", [(-6, 1), (134, 1), (0, 0), (2, 2)])
+def test_ble_child_abort_is_explained(monkeypatch, capsys, rc, expected):
+    seen = {}
+    monkeypatch.setattr(T.subprocess, "call", lambda cmd, env: seen.update(cmd=cmd, env=env) or rc)
+    assert T._ble_in_child(["strings"]) == expected
+    assert seen["cmd"][-3:] == ["strings", "--transport", "ble"]
+    assert seen["env"][T._CHILD_ENV] == "1"
+    assert ("Bluetooth access was refused" in capsys.readouterr().err) == (rc in (-6, 134))
+
+
+def test_cli_ble_goes_through_the_child(monkeypatch):
+    monkeypatch.delenv(T._CHILD_ENV, raising=False)
+    monkeypatch.setattr(T, "coremidi_port", lambda: None)
+    calls = []
+    monkeypatch.setattr(T, "_ble_in_child", lambda argv: calls.append(argv) or 0)
+    assert T.main(["strings", "--transport", "coremidi", "--transport", "auto"]) == 0
+    assert calls == [["strings"]]
+
+
+@pytest.mark.parametrize("name,uuids,ok", [
+    ("FP-30X MIDI", [T.MIDI_SERVICE.upper()], True),
+    ("Some Other Keys", [T.MIDI_SERVICE], False),
+    ("FP-30X Audio", [], False),
+    (None, [T.MIDI_SERVICE], False),
+])
+def test_ble_filter_only_takes_the_piano(name, uuids, ok):
+    assert T._is_fp30x(name, uuids) is ok
+
+
+class FakeOut:
+    name = "fake"
+
+    def __init__(self, fail_on=None):
+        self.sent, self.echo, self.closed, self.fail_on = [], [], False, fail_on
+
+    async def send(self, messages):
+        if self.fail_on is not None and len(self.sent) == self.fail_on:
+            raise OSError("link dropped")
+        self.sent.append((T.time.monotonic(), messages))
+
+    async def close(self):
+        self.closed = True
+
+
+def test_play_keeps_the_sequence_schedule(capsys):
+    out = FakeOut()
+    plan = [(0.0, T.find_tone("epic")), (0.2, T.find_tone("pipe organ")), (0.4, T.find_tone("concert piano"))]
+    T.asyncio.run(T._play(out, plan, channel=1, audition=False, listen=0))
+    t0 = out.sent[0][0]
+    offsets = [round(t - t0, 1) for t, _ in out.sent]
+    assert offsets == [0.0, 0.2, 0.4]
+    assert [m for _, m in out.sent] == [T.tone_messages(t) for _, t in plan]
+    assert "piano sent nothing back" in capsys.readouterr().out
+
+
+def test_audition_sends_note_on_then_off_on_the_same_channel():
+    out = FakeOut()
+    T.asyncio.run(T._play(out, [(0.0, T.find_tone("epic"))], channel=3, audition=True, listen=0))
+    assert [m for _, m in out.sent][1:] == [[bytes([0x92, 60, 64])], [bytes([0x82, 60, 0])]]
+
+
+def test_transport_is_closed_when_a_send_fails(monkeypatch):
+    out = FakeOut(fail_on=0)
+
+    async def connect(_scan):
+        return out
+    monkeypatch.setattr(T.BleOut, "connect", staticmethod(connect))
+    with pytest.raises(OSError):
+        T.asyncio.run(T._run("ble", [(0.0, T.find_tone("epic"))], 1, False, 0, 1))
+    assert out.closed
+
+
+def test_unreadable_sequence_file_is_a_clean_error(capsys, tmp_path):
+    assert T.main(["--sequence", str(tmp_path / "missing.txt")]) == 2
+    assert "cannot read" in capsys.readouterr().err

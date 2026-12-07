@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
 # Switch the FP-30X's tone over MIDI. ./tone --help
-cd "$(dirname "$0")" && exec .venv/bin/python -m fp30x_studio.tone "$@"
+here="$(cd "$(dirname "$0")" && pwd)"
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$here/.venv/bin/python" -m fp30x_studio.tone "$@"

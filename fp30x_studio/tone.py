@@ -185,7 +185,10 @@ def find_tone(query: str) -> Tone:
             return pool[0]
         listing = ", ".join(f"{t.name} ({_label(t)})" for t in pool[:12])
         more = f", and {len(pool) - 12} more" if len(pool) > 12 else ""
-        raise ToneLookupError(f"{query!r} matches {len(pool)} tones: {listing}{more}")
+        group = _GROUP_ALIASES.get(nq)
+        hint = (f"; for the {group} button's tones write {nq}:1 to {nq}:{sum(t.group == group for t in TONES)}"
+                if group else "")
+        raise ToneLookupError(f"{query!r} matches {len(pool)} tones: {listing}{more}{hint}")
 
     close = difflib.get_close_matches(nq, {_norm(t.name): t.name for t in TONES}, n=5, cutoff=0.6)
     names = {_norm(t.name): t.name for t in TONES}
@@ -275,7 +278,7 @@ class BleOut:
         from bleak import BleakClient, BleakScanner
         print(f"scanning up to {timeout:.0f}s for {DEVICE_NAME!r} ...", file=sys.stderr, flush=True)
         dev = await BleakScanner.find_device_by_filter(
-            lambda d, adv: MIDI_SERVICE in [u.lower() for u in (adv.service_uuids or [])],
+            lambda d, adv: _is_fp30x(d.name or adv.local_name, adv.service_uuids),
             timeout=timeout,
         )
         if dev is None:
@@ -296,6 +299,12 @@ class BleOut:
     async def close(self) -> None:
         await asyncio.sleep(0.3)  # let write-without-response packets leave before the link drops
         await self.client.disconnect()
+
+
+def _is_fp30x(name: str | None, service_uuids) -> bool:
+    """The piano's BLE-MIDI peripheral, not just any BLE-MIDI device in range."""
+    return (MIDI_SERVICE in [u.lower() for u in (service_uuids or [])]
+            and "FP-30X" in (name or ""))
 
 
 def coremidi_port() -> str | None:
@@ -352,10 +361,20 @@ async def _run(transport: str, plan, channel: int, audition: bool, listen: float
         await out.close()
 
 
+def _without_transport(argv: list[str]) -> list[str]:
+    """argv minus any ``--transport X`` / ``--transport=X``; the child gets ``--transport ble``."""
+    return [x for i, x in enumerate(argv)
+            if x != "--transport" and not x.startswith("--transport=")
+            and (i == 0 or argv[i - 1] != "--transport")]
+
+
 def _ble_in_child(argv: list[str]) -> int:
     """Run the BLE path in a child so a CoreBluetooth permission abort is explained, not silent."""
     env = dict(os.environ, **{_CHILD_ENV: "1"})
-    rc = subprocess.call([sys.executable, "-m", "fp30x_studio.tone", *argv, "--transport", "ble"], env=env)
+    try:
+        rc = subprocess.call([sys.executable, "-m", "fp30x_studio.tone", *argv, "--transport", "ble"], env=env)
+    except KeyboardInterrupt:
+        return 130
     if rc in (-6, 134):
         print("Bluetooth access was refused: macOS killed the process (SIGABRT) because this "
               "terminal app lacks the Bluetooth permission. Run it from a terminal that has it "
@@ -385,7 +404,11 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--channel must be 1-16")
     try:
         if a.sequence:
-            plan = parse_sequence(a.sequence.read_text())
+            try:
+                text = a.sequence.read_text()
+            except OSError as e:
+                raise ValueError(f"cannot read {a.sequence}: {e.strerror}") from None
+            plan = parse_sequence(text)
         elif a.tone:
             plan = [(0.0, find_tone(a.tone))]
         else:
@@ -406,12 +429,12 @@ def main(argv: list[str] | None = None) -> int:
     if transport == "auto":
         transport = "coremidi" if coremidi_port() else "ble"
     if transport == "ble" and not os.environ.get(_CHILD_ENV):
-        rest = [x for i, x in enumerate(argv)
-                if x != "--transport" and not x.startswith("--transport=")
-                and (i == 0 or argv[i - 1] != "--transport")]
-        return _ble_in_child(rest)
+        return _ble_in_child(_without_transport(argv))
     try:
         asyncio.run(_run(transport, plan, a.channel, a.audition, a.listen, a.scan))
+    except KeyboardInterrupt:
+        print("stopped.", file=sys.stderr)
+        return 130
     except Exception as e:  # bleak and rtmidi raise their own types; report, don't trace
         print(f"tone: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
