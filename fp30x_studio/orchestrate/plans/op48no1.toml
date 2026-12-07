@@ -1,0 +1,526 @@
+# Chopin, Nocturne in C minor, Op. 48 No. 1 -- orchestration plan.
+#
+# Edit this file and re-render:
+#     ./run.sh orchestrate            (or: python -m fp30x_studio.orchestrate)
+#
+# How it works. Every note of the score gets one role (fp30x_studio/orchestrate/voices.py):
+#   melody  right hand, top of the texture (skyline)
+#   inner   right hand, everything under the melody
+#   bass    left hand, lowest note at onsets that carry the bass line
+#   bass8   left hand, octave doublings of that bass note
+#   accomp  left hand, everything else (the off-beat chords, the triplets)
+# Each [[layer]] below picks notes by bar range, role and (optionally) written
+# duration, and plays them on one or more instruments. Layers are independent:
+# two layers that pick the same note double it.
+#
+# Layer keys
+#   bars        [first, last], inclusive, the encoding's bar numbers
+#   roles       which roles to take
+#   min_dur / max_dur   written duration filter, in quarter notes
+#   play        instruments: "name" or {inst = "name", transpose = -12}
+#   art         legato | hold | written | short
+#               legato: each note lasts until the next onset in the layer
+#               hold:   legato, and repeated same-pitch notes merge into one
+#               short:  60% of the written length for notes up to an eighth (repeated-note engines)
+#   level       velocity multiplier against the score's dynamic (1.0 = as marked)
+#   kind        "roll" makes a timpani roll on C or G under each bass onset
+#
+# Dynamics come from the score's **dynam spine; tempo from [[tempo]] below.
+
+[piece]
+title = "Nocturne in C minor, Op. 48 No. 1 (orchestral sketch)"
+score = "~/workspace/audio/corpus/raw/humdrum-chopin-first-editions/kern/048-1-BH-001.krn"
+name = "op48no1-orchestral"
+out_dir = "~/Music/FP-30X Studio/renders/op48no1-orchestral"
+# The first bar carries no dynamic, only "mezza voce".
+initial_dynamic = "mp"
+# The final chord is held this many times its written length (the fermata).
+final_fermata = 1.6
+
+[render]
+soundfont = "~/workspace/audio/archive/soundfont.sf3"
+sample_rate = 48000
+reverb_room = 0.82
+reverb_damp = 0.35
+reverb_width = 1.0
+reverb_level = 0.75
+reverb_send = 72        # CC91 on every channel
+peak_dbfs = -1.0
+# Gentle compression after the render (fp30x_studio/loudness.py), so the one
+# ff tutti bar (47) does not set the level of the whole piece. Delete to get
+# the raw dynamic range, peak-normalised.
+compress = { ratio = 1.6, pivot = -26, max_boost = 6, target_rms = -24 }
+
+# GM programs are 0-based (GM "Violin" = 41 in the 1-based tables is 40 here).
+# Channel 9 (GM drums) is never used. range = playable [low, high] MIDI; a note
+# outside it is folded in by octaves. volume (CC7) was set by rendering each
+# program alone at one velocity and equalising (MuseScore_General's English horn
+# is ~6 dB quieter than its oboe, its trombone ~6 dB louder than its horn), then
+# strings +1 dB as the section that carries the piece.
+[instruments]
+flute       = { name = "Flute",              program = 73, channel = 0,  range = [60, 96], pan = 58, volume = 90 }
+oboe        = { name = "Oboe",               program = 68, channel = 1,  range = [58, 91], pan = 66, volume = 87 }
+english_horn= { name = "English Horn",       program = 69, channel = 2,  range = [52, 81], pan = 64, volume = 127 }
+clarinet    = { name = "Clarinets",          program = 71, channel = 3,  range = [50, 91], pan = 54, volume = 99 }
+bassoon     = { name = "Bassoons",           program = 70, channel = 4,  range = [34, 72], pan = 72, volume = 91 }
+horn        = { name = "Horns",              program = 60, channel = 5,  range = [41, 77], pan = 40, volume = 89 }
+trumpet     = { name = "Trumpets",           program = 56, channel = 6,  range = [55, 82], pan = 76, volume = 92 }
+trombone    = { name = "Trombones",          program = 57, channel = 7,  range = [40, 72], pan = 84, volume = 58 }
+timpani     = { name = "Timpani",            program = 47, channel = 8,  range = [38, 57], pan = 64, volume = 104 }
+violins1    = { name = "Violins I",          program = 40, channel = 10, range = [55, 100], pan = 30, volume = 118 }
+violins2    = { name = "Violins II",         program = 40, channel = 11, range = [55, 96], pan = 46, volume = 112 }
+violas      = { name = "Violas",             program = 41, channel = 12, range = [48, 88], pan = 80, volume = 112 }
+cellos      = { name = "Cellos",             program = 42, channel = 13, range = [36, 76], pan = 92, volume = 98 }
+basses      = { name = "Contrabasses",       program = 43, channel = 14, range = [24, 60], pan = 100, volume = 104 }
+basses_pizz = { name = "Contrabasses pizz.", program = 45, channel = 15, range = [24, 60], pan = 100, volume = 127 }
+
+# Editorial dynamics, added to the score's own. Bar 25 is marked only "sotto voce".
+[[dynamic]]
+at = [25, 0]
+value = "p"
+
+# Sections are for the tempo map, the listening page and the level checks.
+[[section]]
+name = "A"
+label = "Lento, mezza voce"
+bars = [1, 24]
+
+[[section]]
+name = "B"
+label = "Poco più lento, C major chorale"
+bars = [25, 50]
+
+[[section]]
+name = "A′"
+label = "Doppio movimento, agitato"
+bars = [51, 79]
+
+# Tempo points: at bar/beat (beat counted from 0 in quarter notes) the tempo is
+# qpm. ramp = true glides linearly from the previous point; otherwise it steps.
+[[tempo]]
+at = [1, 0]
+qpm = 50
+[[tempo]]
+at = [24, 2]
+qpm = 50
+[[tempo]]
+at = [25, 0]
+qpm = 36
+ramp = true          # ritardando into the chorale
+[[tempo]]
+at = [25, 0.001]
+qpm = 44
+[[tempo]]
+at = [47, 0]
+qpm = 44
+[[tempo]]
+at = [48, 0]
+qpm = 39
+ramp = true          # "ritenuto", bar 47
+[[tempo]]
+at = [49, 0]
+qpm = 44
+[[tempo]]
+at = [50, 0]
+qpm = 44
+[[tempo]]
+at = [50, 2.5]
+qpm = 36
+ramp = true          # "ritenuto", bar 50
+[[tempo]]
+at = [51, 0]
+qpm = 70
+ramp = true          # "accel." into doppio movimento
+[[tempo]]
+at = [51, 0.001]
+qpm = 100
+[[tempo]]
+at = [74, 0]
+qpm = 100
+[[tempo]]
+at = [75, 0]
+qpm = 82
+ramp = true          # "ritenuto", bar 74
+[[tempo]]
+at = [77, 0]
+qpm = 84
+[[tempo]]
+at = [79, 0]
+qpm = 58
+ramp = true          # closing ritardando
+
+# ---------------------------------------------------------------- A, bars 1-24
+# Melody: English horn, then Violins I; Cellos double an octave below through
+# the crescendo to the f at bar 23.
+[[layer]]
+bars = [1, 8]
+roles = ["melody"]
+play = ["english_horn"]
+art = "legato"
+level = 1.3
+
+[[layer]]
+bars = [9, 24]
+roles = ["melody"]
+play = ["violins1"]
+art = "legato"
+level = 1.15
+
+[[layer]]
+bars = [20, 23]
+roles = ["melody"]
+play = [{ inst = "cellos", transpose = -12 }]
+art = "legato"
+level = 0.95
+
+# Bass: Contrabasses pizzicato, Cellos arco (not while they carry the melody).
+[[layer]]
+bars = [1, 24]
+roles = ["bass"]
+play = [{ inst = "basses_pizz", transpose = -12 }]
+art = "written"
+level = 1.1
+
+[[layer]]
+bars = [1, 19]
+roles = ["bass"]
+play = ["cellos"]
+art = "legato"
+level = 0.7
+
+[[layer]]
+bars = [24, 24]
+roles = ["bass"]
+play = ["cellos"]
+art = "legato"
+level = 0.7
+
+# Off-beat chords (LH upper notes + RH inner notes): Violas and Violins II,
+# held through the beat.
+[[layer]]
+bars = [1, 24]
+roles = ["accomp", "inner"]
+play = ["violas", "violins2"]
+art = "legato"
+level = 0.55
+
+# Horns hold the bass softly at the phrase cadences.
+[[layer]]
+bars = [4, 4]
+roles = ["bass"]
+play = [{ inst = "horn", transpose = 12 }]
+art = "hold"
+level = 0.55
+[[layer]]
+bars = [8, 8]
+roles = ["bass"]
+play = [{ inst = "horn", transpose = 12 }]
+art = "hold"
+level = 0.55
+[[layer]]
+bars = [12, 12]
+roles = ["bass"]
+play = [{ inst = "horn", transpose = 12 }]
+art = "hold"
+level = 0.55
+[[layer]]
+bars = [16, 16]
+roles = ["bass"]
+play = [{ inst = "horn", transpose = 12 }]
+art = "hold"
+level = 0.55
+[[layer]]
+bars = [20, 20]
+roles = ["bass"]
+play = [{ inst = "horn", transpose = 12 }]
+art = "hold"
+level = 0.55
+[[layer]]
+bars = [23, 24]
+roles = ["bass"]
+play = [{ inst = "horn", transpose = 12 }]
+art = "hold"
+level = 0.6
+
+# ---------------------------------------------------------------- B, bars 25-50
+# Chorale: Clarinets + Bassoons + Horns. From bar 39 the chords (8ths and
+# longer) stay with the winds and the octave runs go to the strings.
+[[layer]]
+bars = [25, 38]
+roles = ["melody"]
+play = ["clarinet"]
+art = "legato"
+level = 1.2
+
+[[layer]]
+bars = [25, 38]
+roles = ["inner"]
+play = ["clarinet", "horn"]
+art = "legato"
+level = 0.72
+
+[[layer]]
+bars = [25, 38]
+roles = ["accomp", "bass8"]
+play = ["bassoon", "horn"]
+art = "legato"
+level = 0.7
+
+[[layer]]
+bars = [25, 38]
+roles = ["bass"]
+play = ["bassoon", { inst = "basses", transpose = -12 }]
+art = "legato"
+level = 0.75
+
+# Bars 39-50, chords only.
+[[layer]]
+bars = [39, 46]
+roles = ["melody"]
+min_dur = 0.3
+play = ["clarinet"]
+art = "legato"
+level = 1.0
+
+[[layer]]
+bars = [39, 46]
+roles = ["inner"]
+min_dur = 0.3
+play = ["clarinet", "horn"]
+art = "legato"
+level = 0.85
+
+[[layer]]
+bars = [39, 46]
+roles = ["bass", "bass8", "accomp"]
+min_dur = 0.3
+play = ["bassoon", "horn"]
+art = "legato"
+level = 0.85
+
+# Trombones join at the f (bar 41), Trumpets as the crescendo climbs (bar 44).
+[[layer]]
+bars = [41, 46]
+roles = ["inner", "accomp", "bass"]
+min_dur = 0.3
+play = ["trombone"]
+art = "legato"
+level = 0.8
+
+[[layer]]
+bars = [44, 46]
+roles = ["melody"]
+min_dur = 0.3
+play = ["trumpet"]
+art = "legato"
+level = 0.85
+
+# Octave surges: Cellos + Contrabasses first, Violas from bar 41, all strings from 44.
+[[layer]]
+bars = [39, 46]
+roles = ["bass", "bass8", "accomp"]
+max_dur = 0.3
+play = ["cellos", { inst = "basses", transpose = -12 }]
+art = "written"
+level = 0.95
+
+[[layer]]
+bars = [41, 46]
+roles = ["inner"]
+max_dur = 0.3
+play = ["violas"]
+art = "written"
+level = 0.9
+
+[[layer]]
+bars = [44, 46]
+roles = ["melody"]
+max_dur = 0.3
+play = ["violins1", "violins2"]
+art = "written"
+level = 0.9
+
+# Bars 47-49, ff: full tutti.
+[[layer]]
+bars = [47, 49]
+roles = ["melody"]
+min_dur = 0.3
+play = ["flute", "oboe", "clarinet", "trumpet", "violins1"]
+art = "legato"
+level = 1.0
+
+[[layer]]
+bars = [47, 49]
+roles = ["inner"]
+min_dur = 0.3
+play = ["horn", "trombone", "violins2", "violas"]
+art = "legato"
+level = 0.9
+
+[[layer]]
+bars = [47, 49]
+roles = ["bass", "bass8", "accomp"]
+min_dur = 0.3
+play = ["bassoon", "trombone", "cellos", { inst = "basses", transpose = -12 }]
+art = "legato"
+level = 0.95
+
+[[layer]]
+bars = [47, 50]
+roles = ["melody"]
+max_dur = 0.3
+play = ["violins1", { inst = "flute", transpose = 0 }]
+art = "written"
+level = 0.95
+
+[[layer]]
+bars = [47, 50]
+roles = ["inner"]
+max_dur = 0.3
+play = ["violins2", "violas"]
+art = "written"
+level = 0.95
+
+[[layer]]
+bars = [47, 50]
+roles = ["bass", "bass8", "accomp"]
+max_dur = 0.3
+play = ["cellos", { inst = "basses", transpose = -12 }]
+art = "written"
+level = 1.0
+
+[[layer]]
+kind = "roll"
+bars = [47, 47]
+roles = ["bass"]
+play = ["timpani"]
+level = 0.65
+
+[[layer]]
+kind = "roll"
+bars = [49, 49]
+roles = ["bass"]
+play = ["timpani"]
+level = 0.65
+
+# Bar 50: fz, then p and the accelerando -- strings and clarinets carry the chords.
+[[layer]]
+bars = [50, 50]
+roles = ["melody", "inner"]
+min_dur = 0.3
+play = ["clarinet", "violins2"]
+art = "legato"
+level = 0.85
+
+[[layer]]
+bars = [50, 50]
+roles = ["bass", "bass8", "accomp"]
+min_dur = 0.3
+play = ["bassoon", "cellos"]
+art = "legato"
+level = 0.85
+
+# ---------------------------------------------------------------- A′, bars 51-79
+# Melody: Violins I + Flute an octave above; Oboe joins at the climax.
+[[layer]]
+bars = [51, 78]
+roles = ["melody"]
+play = ["violins1"]
+art = "legato"
+level = 1.2
+
+[[layer]]
+bars = [51, 74]
+roles = ["melody"]
+play = [{ inst = "flute", transpose = 12 }]
+art = "legato"
+level = 0.95
+
+[[layer]]
+bars = [71, 74]
+roles = ["melody"]
+play = ["oboe"]
+art = "legato"
+level = 0.95
+
+# The engine: repeated triplet chords. RH chords -> Violins II, LH triplets -> Violas.
+[[layer]]
+bars = [51, 78]
+roles = ["inner"]
+play = ["violins2"]
+art = "short"
+level = 1.05
+
+[[layer]]
+bars = [51, 78]
+roles = ["accomp", "bass8"]
+play = ["violas"]
+art = "short"
+level = 1.05
+
+# Bass: Cellos + Contrabasses arco.
+[[layer]]
+bars = [51, 78]
+roles = ["bass"]
+play = ["cellos", { inst = "basses", transpose = -12 }]
+art = "legato"
+level = 1.05
+
+# Horns sustain the harmony (the RH chord tones, held, not re-struck).
+[[layer]]
+bars = [51, 74]
+roles = ["inner"]
+play = ["horn"]
+art = "hold"
+level = 0.55
+
+# Trumpets + Timpani at the climax only (f at 71, ff at 74).
+[[layer]]
+bars = [71, 74]
+roles = ["melody"]
+play = [{ inst = "trumpet", transpose = -12 }]
+art = "legato"
+level = 0.8
+
+[[layer]]
+kind = "roll"
+bars = [71, 71]
+roles = ["bass"]
+play = ["timpani"]
+level = 0.6
+
+[[layer]]
+kind = "roll"
+bars = [74, 74]
+roles = ["bass"]
+play = ["timpani"]
+level = 0.65
+
+# Closing: strings and one low horn; the final chord ppp in strings alone.
+[[layer]]
+bars = [75, 78]
+roles = ["bass"]
+play = ["horn"]
+art = "hold"
+level = 0.5
+
+[[layer]]
+bars = [79, 79]
+roles = ["melody", "inner"]
+play = ["violins1", "violins2"]
+art = "written"
+level = 0.55
+
+[[layer]]
+bars = [79, 79]
+roles = ["accomp", "bass8"]
+play = ["violas", "cellos"]
+art = "written"
+level = 0.55
+
+[[layer]]
+bars = [79, 79]
+roles = ["bass"]
+play = ["cellos", { inst = "basses", transpose = -12 }]
+art = "written"
+level = 0.55
