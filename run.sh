@@ -15,4 +15,10 @@ if ! command -v fluidsynth >/dev/null 2>&1; then
   echo "    brew install fluid-synth"
 fi
 
+# ./run.sh orchestrate [plan.toml] -- render an orchestration plan to MIDI, WAV and MP3.
+if [ "${1:-}" = "orchestrate" ]; then
+  shift
+  exec .venv/bin/python -m fp30x_studio.orchestrate "$@"
+fi
+
 exec .venv/bin/python -m fp30x_studio

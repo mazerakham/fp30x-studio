@@ -4,3 +4,4 @@ bleak>=0.22
 numpy>=1.26
 soundfile
 scipy
+music21
