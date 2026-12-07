@@ -12,7 +12,8 @@ works on any MIDI stream.
 ```
 ./run.sh                               # the recorder app; creates its virtualenv on first run
 make -C native                         # the native CoreMIDI capture tool
-.venv/bin/python -m pytest tests/ -q   # 461 tests; the ones needing real takes or a corpus skip
+./tone strings                         # switch the piano's tone over Bluetooth MIDI; ./tone --list
+.venv/bin/python -m pytest tests/ -q   # 526 tests; the ones needing real takes or a corpus skip
 ```
 
 Needs macOS, Python 3.10+ with tkinter, and `brew install fluid-synth` for rendering.
