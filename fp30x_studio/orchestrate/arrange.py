@@ -276,9 +276,11 @@ def _fold(p: int, lo: int, hi: int) -> int:
     return p
 
 
-def _line(n: S.Note) -> tuple[str, int]:
-    """The line a note belongs to: its hand, and its voice where the hand is split."""
-    return (n.staff, n.voice)
+def _same_line(v: int, w: int) -> bool:
+    """Voices are numbered per bar (0 = the staff is one voice in that bar), so
+    voice 0 continues into any voice of a split bar and back; only two
+    different non-zero voices are different lines."""
+    return v == w or v == 0 or w == 0
 
 
 def _durations(sel: list[S.Note], art: str, pool: list[S.Note] | None = None,
@@ -286,27 +288,27 @@ def _durations(sel: list[S.Note], art: str, pool: list[S.Note] | None = None,
     """(note, start, end) in quarter notes for one layer's notes.
 
     ``legato`` and ``hold`` hold each note to the next onset *in its own line*
-    (:func:`_line`: same hand, same voice), so one hand's entry never cuts the
-    other hand's held note, and a line never goes silent between two of its
-    notes. ``pool`` is the line as the layer would take it without its
-    ``min_dur`` / ``max_dur`` filter: a run note held into a chord that another
-    layer plays stops at that chord, instead of sounding across it into a
-    different harmony. A gap of more than ``reach`` quarter notes past the
-    written end is a written rest, and stays one.
+    (same hand, same voice -- see :func:`_same_line`), so one hand's entry
+    never cuts the other hand's held note, and a line never goes silent
+    between two of its notes. ``pool`` is the line as the layer would take it
+    without its ``min_dur`` / ``max_dur`` filter: a run note held into a chord
+    that another layer plays stops at that chord, instead of sounding across
+    it into a different harmony. A gap of more than ``reach`` quarter notes
+    past the written end is a written rest, and stays one.
     """
     pool = sel if pool is None else pool
-    onsets: dict[tuple[str, int], list[float]] = defaultdict(list)
+    onsets: dict[str, list[tuple[float, int]]] = defaultdict(list)
     for n in pool:
-        onsets[_line(n)].append(round(n.t, 6))
+        onsets[n.staff].append((round(n.t, 6), n.voice))
     for k in onsets:
         onsets[k] = sorted(set(onsets[k]))
     out = []
     for n in sel:
         start, wend = n.t, n.t + n.dur
         if art in ("legato", "hold"):
-            line = onsets[_line(n)]
-            i = bisect.bisect_right(line, n.t + 1e-6)
-            nxt = line[i] if i < len(line) else None
+            line = onsets[n.staff]
+            i = bisect.bisect_right(line, (n.t + 1e-6, -1))
+            nxt = next((t for t, v in line[i:] if _same_line(v, n.voice)), None)
             end = wend
             if nxt is not None and nxt - wend <= reach + 1e-9:
                 end = max(wend, nxt)

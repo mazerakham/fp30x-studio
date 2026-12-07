@@ -327,3 +327,15 @@ def test_a_prime_right_hand_chords_are_a_held_pad(arr):
     assert 0 < len(fl) < 0.15 * len(mel)
     mel_at = {(round(n.t, 6), n.pitch) for n in mel}
     assert all((round(n.t, 6), n.pitch) in mel_at for n in fl)
+
+
+def test_legato_line_continues_into_a_bar_split_into_voices():
+    # Voices are numbered per bar: a one-voice bar's note (voice 0) continues
+    # into voice 1 of the next, split bar; voices 1 and 2 stay separate lines.
+    from fp30x_studio.orchestrate.arrange import _durations
+    a = S.Note(0, 1 / 3, 36, S.LH, 1, voice=0)
+    b = S.Note(2, 1 / 3, 41, S.LH, 2, voice=1)
+    c = S.Note(2.5, 1 / 3, 60, S.LH, 2, voice=2)
+    d = S.Note(4, 1 / 3, 43, S.LH, 2, voice=1)
+    ends = {n.pitch: e for n, _, e in _durations([a, b, c, d], "legato", reach=2.0)}
+    assert ends[36] == 2 and ends[41] == 4 and ends[60] == pytest.approx(2.5 + 1 / 3)
