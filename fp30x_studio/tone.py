@@ -93,6 +93,29 @@ def encode_ble_midi(messages: list[bytes], timestamp_ms: int) -> bytes:
     return bytes(out)
 
 
+def encode_ble_midi_packets(messages: list[bytes], timestamp_ms: int, max_len: int = 20) -> list[bytes]:
+    """Split messages into as few BLE-MIDI packets as fit ``max_len`` bytes each.
+
+    ``max_len`` is the ATT payload, MTU minus 3; 20 is the BLE default. A message
+    is never split across packets.
+    """
+    packets: list[bytes] = []
+    batch: list[bytes] = []
+    size = 1                                    # header byte
+    for msg in messages:
+        need = 1 + len(msg)                     # timestamp byte + message
+        if 1 + need > max_len:
+            raise ValueError(f"message {msg.hex()} does not fit a {max_len}-byte packet")
+        if batch and size + need > max_len:
+            packets.append(encode_ble_midi(batch, timestamp_ms))
+            batch, size = [], 1
+        batch.append(msg)
+        size += need
+    if batch:
+        packets.append(encode_ble_midi(batch, timestamp_ms))
+    return packets
+
+
 def _data_len(status: int) -> int:
     return 1 if status & 0xF0 in (0xC0, 0xD0) else 2
 
@@ -294,7 +317,9 @@ class BleOut:
         return self
 
     async def send(self, messages: list[bytes]) -> None:
-        await self.client.write_gatt_char(MIDI_CHAR, encode_ble_midi(messages, _now_ms()), response=False)
+        max_len = (getattr(self.client, "mtu_size", 23) or 23) - 3
+        for pkt in encode_ble_midi_packets(messages, _now_ms(), max_len):
+            await self.client.write_gatt_char(MIDI_CHAR, pkt, response=False)
 
     async def close(self) -> None:
         await asyncio.sleep(0.3)  # let write-without-response packets leave before the link drops
