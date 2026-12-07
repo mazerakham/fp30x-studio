@@ -6,6 +6,7 @@ in code.
 """
 from __future__ import annotations
 
+import bisect
 import random
 import tomllib
 from collections import defaultdict
@@ -275,22 +276,69 @@ def _fold(p: int, lo: int, hi: int) -> int:
     return p
 
 
-def _durations(sel: list[S.Note], art: str) -> list[tuple[S.Note, float, float]]:
-    """(note, start, end) in quarter notes for one layer's notes."""
-    onsets = sorted({round(n.t, 6) for n in sel})
+def _same_line(v: int, w: int) -> bool:
+    """Voices are numbered per bar (0 = the staff is one voice in that bar), so
+    voice 0 continues into any voice of a split bar and back; only two
+    different non-zero voices are different lines."""
+    return v == w or v == 0 or w == 0
+
+
+def _durations(sel: list[S.Note], art: str, pool: list[S.Note] | None = None,
+               reach: float = 1.0) -> list[tuple[S.Note, float, float]]:
+    """(note, start, end) in quarter notes for one layer's notes.
+
+    ``legato`` and ``hold`` hold each note to the next onset *in its own line*
+    (same hand, same voice -- see :func:`_same_line`), so one hand's entry
+    never cuts the other hand's held note, and a line never goes silent
+    between two of its notes. ``pool`` is the line as the layer would take it
+    without its ``min_dur`` / ``max_dur`` filter: a run note held into a chord
+    that another layer plays stops at that chord, instead of sounding across
+    it into a different harmony. A gap of more than ``reach`` quarter notes
+    past the written end is a written rest, and stays one.
+    """
+    pool = sel if pool is None else pool
+    onsets: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    for n in pool:
+        onsets[n.staff].append((round(n.t, 6), n.voice))
+    for k in onsets:
+        onsets[k] = sorted(set(onsets[k]))
     out = []
     for n in sel:
         start, wend = n.t, n.t + n.dur
         if art in ("legato", "hold"):
-            nxt = next((o for o in onsets if o > n.t + 1e-6), None)
+            line = onsets[n.staff]
+            i = bisect.bisect_right(line, (n.t + 1e-6, -1))
+            nxt = next((t for t, v in line[i:] if _same_line(v, n.voice)), None)
             end = wend
-            if nxt is not None and nxt - wend <= 1.0:
+            if nxt is not None and nxt - wend <= reach + 1e-9:
                 end = max(wend, nxt)
         elif art == "short":
             end = start + max(0.06, n.dur * (0.6 if n.dur <= 0.5 else 0.9))
         else:
             end = start + max(0.06, n.dur * 0.92)
         out.append((n, start, end))
+    return out
+
+
+def _lowest(notes: list[S.Note]) -> list[S.Note]:
+    """Only the lowest note of each hand's onset (a bass line out of chords and octaves)."""
+    low: dict[tuple[str, float], S.Note] = {}
+    for n in notes:
+        k = (n.staff, round(n.t, 6))
+        if k not in low or n.pitch < low[k].pitch:
+            low[k] = n
+    return list(low.values())
+
+
+def peaks(notes: list[S.Note], window: float = 4.0, within: int = 0) -> list[S.Note]:
+    """The local high points of a line: notes at most ``within`` semitones below
+    the highest note starting within ``window`` quarter notes either side."""
+    notes = sorted(notes, key=lambda n: n.t)
+    out = []
+    for n in notes:
+        top = max(m.pitch for m in notes if abs(m.t - n.t) <= window + 1e-9)
+        if n.pitch >= top - within:
+            out.append(n)
     return out
 
 
@@ -358,8 +406,13 @@ def arrange(plan: Plan) -> Arrangement:
         want = set(layer["roles"])
         lo_d = layer.get("min_dur", 0.0)
         hi_d = layer.get("max_dur", 1e9)
-        sel = [n for n in sc.notes
-               if a <= n.bar <= b and role.get(n) in want and lo_d <= n.dur <= hi_d]
+        pool = [n for n in sc.notes if a <= n.bar <= b and role.get(n) in want]
+        if layer.get("lowest"):
+            pool = _lowest(pool)
+        sel = [n for n in pool if lo_d <= n.dur <= hi_d]
+        if layer.get("peaks"):
+            pk = layer["peaks"] if isinstance(layer["peaks"], dict) else {}
+            sel = peaks(sel, float(pk.get("window", 4.0)), int(pk.get("within", 0)))
         if not sel:
             continue
         lvl = layer.get("level", 1.0)
@@ -372,7 +425,7 @@ def arrange(plan: Plan) -> Arrangement:
                 continue
             art = layer.get("art", "written")
             items = []
-            for n, s, e in _durations(sel, art):
+            for n, s, e in _durations(sel, art, pool, float(layer.get("reach", 1.0))):
                 if n.bar == last_bar:
                     e = s + (e - s) * fermata
                 v = level_at(anchors, n.t) * lvl + acc.get(round(n.t, 3), 0)
@@ -391,8 +444,9 @@ def arrange(plan: Plan) -> Arrangement:
 
 
 def _dedupe(name: str, items) -> list[Played]:
-    """One channel cannot sound the same pitch twice: overlapping copies are
-    cut at the next onset (or merged when they start together)."""
+    """One channel cannot sound the same pitch twice: an overlapping copy is
+    re-struck at its onset and lasts as long as the longer of the two (copies
+    that start together merge)."""
     by_p: dict[int, list] = defaultdict(list)
     for p, s, e, v in items:
         by_p[p].append([s, e, v])
@@ -406,6 +460,10 @@ def _dedupe(name: str, items) -> list[Played]:
                 merged[-1][2] = max(merged[-1][2], v)
                 continue
             if merged and merged[-1][1] > s:
+                # Re-struck while still held (another hand, another layer): the
+                # new note carries the old one's length, so the pitch does not
+                # stop early.
+                e = max(e, merged[-1][1])
                 merged[-1][1] = s
             merged.append([s, e, v])
         out.extend(Played(s, e, p, v, name) for s, e, v in merged if e - s > 1e-4)
