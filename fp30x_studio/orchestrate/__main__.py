@@ -27,6 +27,12 @@ def main(argv=None) -> int:
     ap.add_argument("--midi-only", action="store_true")
     ap.add_argument("--stems", action="store_true", help="render each instrument alone and report its level")
     a = ap.parse_args(argv)
+    # run.sh changes into the repo; resolve paths against where it was called from.
+    import os
+    here = Path(os.environ.get("FP30X_CALLER_DIR", "."))
+    a.plan = str(here / Path(a.plan).expanduser())
+    if a.out:
+        a.out = str(here / Path(a.out).expanduser())
 
     plan = load_plan(a.plan)
     out = Path(a.out or plan.piece["out_dir"]).expanduser()

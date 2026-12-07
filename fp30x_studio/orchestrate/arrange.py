@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import score as S
-from .voices import BASS, roles as split_roles
+from .voices import ACCOMP, BASS, BASS8, INNER, MELODY, roles as split_roles
+
+ROLES = {MELODY, INNER, BASS, BASS8, ACCOMP}
 
 __all__ = ["Plan", "Played", "Arrangement", "load_plan", "arrange", "write_midi"]
 
@@ -85,6 +87,16 @@ def _validate(plan: Plan) -> None:
         art = layer.get("art", "written")
         if art not in ("legato", "hold", "written", "short"):
             raise ValueError(f"layer {i}: unknown art {art!r}")
+        bad = set(layer["roles"]) - ROLES
+        if bad:
+            raise ValueError(f"layer {i} (bars {layer['bars']}): unknown roles {sorted(bad)}")
+        if layer.get("kind", "notes") not in ("notes", "roll"):
+            raise ValueError(f"layer {i}: unknown kind {layer['kind']!r}")
+    for d in plan.raw.get("dynamic", []):
+        if d["value"] not in LEVEL:
+            raise ValueError(f"dynamic at {d['at']}: {d['value']!r} is not one of {list(LEVEL)}")
+    if not plan.tempo or list(plan.tempo[0]["at"]) != [1, 0]:
+        raise ValueError("the first [[tempo]] point must be at = [1, 0]")
 
 
 @dataclass(frozen=True)
@@ -133,24 +145,37 @@ class Arrangement:
 def dynamic_anchors(marks: list[S.Mark], initial: str) -> list[tuple[float, float, bool]]:
     """Piecewise dynamic level: ``(t, level, ramp_from_previous)`` anchors.
 
-    A hairpin that ends within ``HAIRPIN_REACH_QL`` of a dynamic in its own
+    A hairpin runs to its own closing mark (``[`` for a crescendo, ``]`` for a
+    diminuendo) or to the start of the next hairpin, whichever is first. A
+    hairpin that ends within ``HAIRPIN_REACH_QL`` of a dynamic in its own
     direction ramps to that dynamic. Any other hairpin is a *swell*: it moves
     ``SWELL`` from the current dynamic and comes back -- through the opposite
     hairpin if one follows, else over one beat -- so that a run of Chopin's
-    small < > pairs does not ratchet the level up or down. A hairpin that
-    starts inside another (the encoding has two dynamics columns in places) is
-    ignored.
+    small < > pairs does not ratchet the level. A second swell in the same
+    direction continues from where the first got to (half a step further, at
+    most two steps from the dynamic). A hairpin that starts inside another
+    (the encoding has two dynamics columns in places) is ignored, and a
+    dynamic marking cuts short any ramp still in progress.
     """
     base = float(LEVEL[initial])
-    anchors = [(0.0, base, False)]
+    anchors: list[tuple[float, float, bool]] = [(0.0, base, False)]
     marks = sorted(marks, key=lambda m: m.t)
     busy = float("-inf")
     pending: tuple[float, bool] | None = None      # (return time, was crescendo)
+
+    def clamp(v: float) -> float:
+        return min(max(v, LEVEL["ppp"]), LEVEL["fff"])
+
     for i, m in enumerate(marks):
         if pending and m.t >= pending[0] - 1e-9:
             anchors.append((pending[0], base, True))
             pending = None
         if m.kind == "dyn" and m.value in LEVEL:
+            now = level_at(anchors, m.t)
+            while len(anchors) > 1 and anchors[-1][0] > m.t + 1e-9:
+                anchors.pop()                          # a ramp the marking interrupts
+            if anchors[-1][0] < m.t - 1e-9:
+                anchors.append((m.t, now, True))       # the ramp, stopped where it got to
             base = float(LEVEL[m.value])
             anchors.append((m.t, base, False))
             pending = None
@@ -158,24 +183,38 @@ def dynamic_anchors(marks: list[S.Mark], initial: str) -> list[tuple[float, floa
             if m.t < busy - 1e-9:
                 continue
             up = m.kind == "cresc"
-            t1 = next((n.t for n in marks[i + 1:] if n.kind == "end" and n.t > m.t), m.t + 4.0)
+            closes = "cresc" if up else "dim"
+            t_end = next((n.t for n in marks[i + 1:]
+                          if n.kind == "end" and n.value == closes and n.t > m.t), float("inf"))
+            t_next = next((n.t for n in marks[i + 1:]
+                           if n.kind in ("cresc", "dim") and n.t > m.t), float("inf"))
+            t1 = min(t_end, t_next)
+            if t1 == float("inf"):
+                t1 = m.t + 4.0
             busy = t1
             nxt = next((n for n in marks[i + 1:] if n.kind == "dyn" and n.value in LEVEL
                         and n.t <= t1 + HAIRPIN_REACH_QL), None)
+            # Only the last hairpin before a dynamic aims at it.
             aimed = (nxt is not None and LEVEL[nxt.value] != base
-                     and (LEVEL[nxt.value] > base) == up)
+                     and (LEVEL[nxt.value] > base) == up and t_next >= nxt.t - 1e-9)
+            now = level_at(anchors, m.t)
             if pending and pending[1] != up and not aimed:   # the way back from a swell
-                anchors.append((t1, base, True))
+                anchors += [(m.t, now, False), (t1, base, True)]
                 pending = None
                 continue
             if aimed:
-                start = anchors[-1][1] if pending else base
-                anchors += [(m.t, start, False), (t1, float(LEVEL[nxt.value]), True)]
+                goal = float(LEVEL[nxt.value])
+                goal = max(goal, now) if up else min(goal, now)   # never against the hairpin
+                anchors += [(m.t, now, False), (t1, goal, True)]
                 pending = None
             else:
-                pending = None
-                peak = min(max(base + (SWELL if up else -SWELL), LEVEL["ppp"]), LEVEL["fff"])
-                anchors += [(m.t, base, False), (t1, peak, True)]
+                sign = 1 if up else -1
+                if pending:                            # a second swell the same way
+                    peak = now + sign * SWELL / 2
+                    peak = min(peak, base + 2 * SWELL) if up else max(peak, base - 2 * SWELL)
+                else:
+                    peak = base + sign * SWELL
+                anchors += [(m.t, now, False), (t1, clamp(peak), True)]
                 pending = (t1 + 1.0, up)
     if pending:
         anchors.append((pending[0], base, True))
@@ -328,7 +367,7 @@ def arrange(plan: Plan) -> Arrangement:
             name, tr = (p, 0) if isinstance(p, str) else (p["inst"], p.get("transpose", 0))
             inst = insts[name]
             if layer.get("kind") == "roll":
-                per_inst[name].extend(_roll(sc, [n for n in sel if role[n] == BASS],
+                per_inst[name].extend(_roll(sc, [n for n in sel if role[n] == BASS and not n.grace],
                                             layer, tempo, anchors, inst))
                 continue
             art = layer.get("art", "written")

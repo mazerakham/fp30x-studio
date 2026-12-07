@@ -93,8 +93,8 @@ def test_bass_returns_after_a_gap():
 # ------------------------------------------------------------------ dynamics
 
 def test_unaimed_swell_returns_to_the_marked_dynamic():
-    marks = [S.Mark(0, 1, "dyn", "p"), S.Mark(4, 2, "cresc"), S.Mark(6, 2, "end"),
-             S.Mark(6, 2, "dim"), S.Mark(8, 3, "end")]
+    marks = [S.Mark(0, 1, "dyn", "p"), S.Mark(4, 2, "cresc"), S.Mark(6, 2, "end", "cresc"),
+             S.Mark(6, 2, "dim"), S.Mark(8, 3, "end", "dim")]
     a = dynamic_anchors(marks, "mp")
     assert level_at(a, 5) == pytest.approx(LEVEL["p"] + SWELL / 2)
     assert level_at(a, 6) == pytest.approx(LEVEL["p"] + SWELL)
@@ -102,11 +102,38 @@ def test_unaimed_swell_returns_to_the_marked_dynamic():
 
 
 def test_hairpin_aims_at_the_dynamic_that_follows_it():
-    marks = [S.Mark(0, 1, "dyn", "pp"), S.Mark(4, 2, "cresc"), S.Mark(8, 3, "end"),
+    marks = [S.Mark(0, 1, "dyn", "pp"), S.Mark(4, 2, "cresc"), S.Mark(8, 3, "end", "cresc"),
              S.Mark(9, 3, "dyn", "f")]
     a = dynamic_anchors(marks, "mp")
     assert level_at(a, 6) == pytest.approx((LEVEL["pp"] + LEVEL["f"]) / 2)
     assert level_at(a, 10) == LEVEL["f"]
+
+
+def test_unclosed_crescendo_does_not_swallow_the_diminuendo_after_it():
+    # Bar 58-60 of the encoding: "<" never closed by "[", then ">" ... "]".
+    marks = [S.Mark(0, 1, "dyn", "p"), S.Mark(2, 1, "cresc"), S.Mark(8, 3, "dim"),
+             S.Mark(12, 4, "end", "dim")]
+    a = dynamic_anchors(marks, "mp")
+    assert level_at(a, 8) == pytest.approx(LEVEL["p"] + SWELL)
+    assert level_at(a, 12) == pytest.approx(LEVEL["p"])
+
+
+def test_repeated_crescendos_never_step_down():
+    marks = [S.Mark(0, 1, "dyn", "f"), S.Mark(1, 1, "cresc"), S.Mark(2, 1, "end", "cresc"),
+             S.Mark(2.5, 1, "cresc"), S.Mark(3.5, 1, "end", "cresc")]
+    a = dynamic_anchors(marks, "mp")
+    ts = [i / 20 for i in range(0, 71)]
+    lv = [level_at(a, t) for t in ts]
+    assert all(b >= a_ - 1e-9 for a_, b in zip(lv, lv[1:]))
+    assert max(lv) <= LEVEL["f"] + 2 * SWELL
+
+
+def test_dynamic_inside_a_swell_ends_it():
+    marks = [S.Mark(0, 1, "dyn", "p"), S.Mark(4, 2, "cresc"), S.Mark(6, 2, "dyn", "pp"),
+             S.Mark(8, 3, "end", "cresc")]
+    a = dynamic_anchors(marks, "mp")
+    assert level_at(a, 7) == LEVEL["pp"]
+    assert level_at(a, 20) == LEVEL["pp"]
 
 
 # ------------------------------------------------------------------ the real score and plan
@@ -139,3 +166,14 @@ def test_plan_gives_every_instrument_notes():
     assert {"clarinet", "bassoon", "horn"} <= at25
     assert not at25 & {"violins1", "violins2", "violas", "cellos"}
     assert 300 < arr.seconds(arr.end) < 420
+
+
+@needs_score
+def test_grace_runs_in_two_voices_sound_together():
+    # Bar 47: the left hand splits and each voice has an F-sharp, G grace pair;
+    # they are octaves, struck together, not one run of four.
+    sc = S.load(KERN)
+    g = sorted((n.t, n.pitch) for n in sc.notes if n.grace and n.bar == 47 and n.staff == S.LH
+               and n.t < sc.bar_start[47] + 0.5)
+    times = sorted({t for t, _ in g})
+    assert len(g) == 4 and len(times) == 2

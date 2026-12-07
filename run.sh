@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launch FP-30X Studio. Creates the virtualenv on first run.
 set -euo pipefail
+export FP30X_CALLER_DIR="$PWD"
 cd "$(dirname "$0")"
 
 if [ ! -d .venv ]; then

@@ -44,7 +44,7 @@ class Mark:
     t: float
     bar: int
     kind: str         #: "dyn", "cresc", "dim", "end"
-    value: str = ""   #: the dynamic word for kind == "dyn"
+    value: str = ""   #: the dynamic word for "dyn"; for "end", which hairpin it closes
 
 
 @dataclass
@@ -104,11 +104,12 @@ def load(path: str | Path) -> Score:
                 for p in el.pitches:
                     notes.append(Note(off, dur, int(p.midi), staff_of[i], num,
                                       voice=voice_of.get(id(el), 0)))
-            # A grace run sits just before the note it decorates.
-            by_off: dict[float, list] = {}
+            # A grace run sits just before the note it decorates. Runs in two
+            # voices at one offset sound together, so each voice is its own run.
+            by_off: dict[tuple[float, int], list] = {}
             for off, el in graces:
-                by_off.setdefault(off, []).append(el)
-            for off, run in by_off.items():
+                by_off.setdefault((off, voice_of.get(id(el), 0)), []).append(el)
+            for (off, _), run in by_off.items():
                 step = min(GRACE_QL, GRACE_MAX_QL / len(run))
                 for k, el in enumerate(run):
                     t = off - (len(run) - k) * step
@@ -216,8 +217,11 @@ def dynamics_of(path: str | Path, bar_start: dict[int, float] | None = None):
                     marks.append(Mark(float(T), bar, "cresc"))
                 if ">" in c:
                     marks.append(Mark(float(T), bar, "dim"))
-                if "[" in c or "]" in c:
-                    marks.append(Mark(float(T), bar, "end"))
+                # "[" closes a crescendo, "]" a diminuendo.
+                for _ in range(c.count("[")):
+                    marks.append(Mark(float(T), bar, "end", "cresc"))
+                for _ in range(c.count("]")):
+                    marks.append(Mark(float(T), bar, "end", "dim"))
         kern_ends = [end[i] for i in range(len(types)) if types[i] == "**kern"]
         # The line lasts until the first column's note ends; a grace note
         # ends where it starts, so a line of graces takes no time.
