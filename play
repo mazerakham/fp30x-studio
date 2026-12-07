@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Play a MIDI file on the FP-30X's own GM2 sounds. ./play --help
+here="$(cd "$(dirname "$0")" && pwd)"
+PYTHONPATH="$here${PYTHONPATH:+:$PYTHONPATH}" exec "$here/.venv/bin/python" -m fp30x_studio.play "$@"

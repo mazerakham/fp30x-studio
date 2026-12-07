@@ -429,6 +429,12 @@ def write_midi(arr: Arrangement, path: str | Path, *, tail_s: float = 4.0) -> Pa
     for sec in plan.sections:
         t = arr.score.bar_start[sec["bars"][0]]
         ev.append((tick(t), 1, mido.MetaMessage("marker", text=_latin1(f"{sec['name']}: {sec.get('label', '')}"))))
+    # One cue per downbeat, "bar N" in the encoding's numbering, so a player can
+    # seek by bar (`./play --start 25`). The score's bars are not all 4/4 (bars
+    # 41, 42 and 45 of Op. 48/1 are 2.75 quarters long), so time signatures could
+    # not carry this.
+    for bar, t in sorted(arr.score.bar_start.items()):
+        ev.append((tick(t), 1, mido.MetaMessage("cue_marker", text=f"bar {bar}")))
     q_end = arr.tempo[-1][1]
     end_tick = tick(arr.end + tail_s * q_end / 60.0)
     ev.append((end_tick, 2, mido.MetaMessage("marker", text="end")))

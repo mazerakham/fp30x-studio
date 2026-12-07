@@ -177,3 +177,16 @@ def test_grace_runs_in_two_voices_sound_together():
                and n.t < sc.bar_start[47] + 0.5)
     times = sorted({t for t, _ in g})
     assert len(g) == 4 and len(times) == 2
+
+
+@needs_score
+def test_midi_carries_a_cue_per_bar_that_play_can_seek_to(tmp_path):
+    from fp30x_studio import play as P
+    from fp30x_studio.orchestrate.arrange import arrange, load_plan, write_midi
+    arr = arrange(load_plan(PLAN))
+    song = P.load(write_midi(arr, tmp_path / "x.mid"))
+    assert sorted(song.bars) == sorted(arr.score.bar_start)
+    # The B-section marker and the bar 25 cue are the same instant.
+    b = next(t for t, text in song.markers if text.startswith("B:"))
+    assert song.bars[25] == pytest.approx(b)
+    assert song.bars[25] == pytest.approx(arr.seconds(arr.score.bar_start[25]), abs=1e-3)
