@@ -92,12 +92,31 @@ def test_small_steps_are_dropped_but_the_ramp_lands_on_its_final_value():
         assert abs(b - a) >= 2
 
 
-def test_rate_is_capped_per_channel():
-    ev = ramp(1, 0.0, 0.005, list(range(0, 120, 3)))      # 200/s, big steps
+def test_rate_is_capped_per_channel_and_newer_values_replace_postponed_ones():
+    ev = ramp(1, 0.0, 0.005, list(range(0, 120, 3)))      # 40 values over 0.195 s, big steps
     got = cc11(P.thin_cc(ev, max_rate=30))
     gaps = [b[0] - a[0] for a, b in zip(got, got[1:])]
     assert min(gaps) >= 1 / 30 - 1e-9
     assert got[-1][1] == 117
+    assert len(got) <= 0.195 * 30 + 2                     # not 40 sends queued 1/30 s apart
+    assert got[-1][0] <= ev[-1].t + 1 / 30 + 1e-9         # and the landing is not late
+
+
+def test_a_slow_one_step_ramp_is_thinned():
+    # The orchestration samples CC11 every sixteenth: 0.3-0.4 s apart in the nocturne.
+    ev = ramp(1, 0.0, 0.35, list(range(80, 91)))
+    got = cc11(P.thin_cc(ev))
+    assert [v for _, v in got] == [80, 82, 84, 86, 88, 90]
+
+
+def test_a_turning_point_is_kept_even_when_the_step_is_small():
+    ev = ramp(1, 0.0, 0.35, [80, 82, 83, 82, 80])
+    assert [v for _, v in cc11(P.thin_cc(ev))] == [80, 82, 83, 80]
+
+
+def test_thinning_keeps_a_zero_length_note_in_file_order():
+    ev = [E(1.0, on(1, 60)), E(1.0, off(1, 60)), E(1.0, cc(1, 11, 90))]
+    assert [e.msg for e in P.thin_cc(ev)] == [cc(1, 11, 90), on(1, 60), off(1, 60)]
 
 
 def test_channels_are_thinned_independently_and_other_events_untouched():
@@ -142,6 +161,21 @@ def test_state_at_sends_bank_program_and_latest_controllers():
     assert bytes([0xE0, 0, 0x50]) in st
 
 
+def test_reset_all_controllers_in_the_file_clears_what_it_resets():
+    ev = [E(0, cc(1, 64, 127)), E(0, cc(1, 7, 90)), E(0, bytes([0xE0, 0, 0x50])), E(1, cc(1, 121, 0))]
+    st = P.state_at(ev, 2.0)
+    assert st == [cc(1, 7, 90)]
+
+
+def test_seek_sends_the_first_cc11_after_the_start_even_if_whole_file_thinning_would_not():
+    # 80, then 120 and 80 within the rate cap: whole-file thinning sends only the first 80.
+    song = P.Song(P.Path("x.mid"), [E(0.0, pc(1, 0)), E(0.0, cc(1, 11, 80)), E(0.01, cc(1, 11, 120)),
+                                    E(0.02, cc(1, 11, 80)), E(0.5, on(1, 60)), E(1.0, off(1, 60))], 1.0)
+    plan = P.build(song, 0.015)
+    assert cc(1, 11, 120) in plan.setup
+    assert plan.groups[0] == (pytest.approx(0.005), [cc(1, 11, 80)])
+
+
 def test_state_at_replays_rpn_in_order():
     ev = [E(0, cc(1, 101, 0)), E(0, cc(1, 100, 0)), E(0, cc(1, 6, 12)), E(0, cc(1, 101, 127)), E(0, cc(1, 100, 127))]
     st = P.state_at(ev, 1.0)
@@ -151,6 +185,11 @@ def test_state_at_replays_rpn_in_order():
 def test_events_from_drops_offs_of_notes_struck_before_the_start_and_shifts_time():
     ev = [E(0, on(1, 60)), E(1, on(1, 64)), E(2.5, off(1, 60)), E(3, on(1, 67)), E(4, off(1, 64)), E(4, off(1, 67))]
     assert P.events_from(ev, 2.0) == [E(1.0, on(1, 67)), E(2.0, off(1, 67))]
+
+
+def test_events_from_with_a_note_repeated_across_the_start():
+    ev = [E(0, on(1, 60)), E(1, off(1, 60)), E(1.5, on(1, 60)), E(2.5, off(1, 60)), E(3, on(1, 60)), E(4, off(1, 60))]
+    assert P.events_from(ev, 2.0) == [E(1.0, on(1, 60)), E(2.0, off(1, 60))]
 
 
 def test_events_from_stops_at_until():
@@ -275,7 +314,53 @@ def test_stream_stops_when_wait_reports_a_stop():
 
     groups = [(float(i), [on(1, 60)]) for i in range(10)]
     timing = asyncio.run(P.stream(out, groups, 10.0, clock=clock, wait=wait))
-    assert timing.sent == 3 and timing.stopped_at == pytest.approx(3.0)
+    assert timing.sent == 2 and timing.stopped_at == pytest.approx(2.0)   # wait runs before every group, the first included
+
+
+def test_a_stop_lands_while_the_stream_runs_behind():
+    clock = FakeClock()
+    out = FakeOut(clock)
+    calls = []
+
+    async def wait(s):
+        calls.append(s)
+        return len(calls) == 2                        # stopped, though no group ever had time to sleep
+
+    groups = [(0.0, [on(1, 60 + i)]) for i in range(10)]
+    timing = asyncio.run(P.stream(out, groups, 1.0, clock=clock, wait=wait))
+    assert timing.sent == 1 and timing.stopped_at is not None
+
+
+def test_stop_waiter_reports_a_stop_with_no_time_to_sleep():
+    async def go():
+        stop = asyncio.Event()
+        w = P.stop_waiter(stop)
+        first = await w(0)
+        stop.set()
+        return first, await w(0), await w(5)
+    assert asyncio.run(go()) == (False, True, True)
+
+
+class BrokenOut:
+    def __init__(self):
+        self.echo, self.sent = [], []
+
+    async def send(self, msgs):
+        self.sent.append(msgs)
+        if len(self.sent) == 3:
+            raise ConnectionError("link dropped")
+
+
+def test_cleanup_is_sent_even_when_a_send_fails():
+    plan = P.Plan(setup=[cc(1, 7, 100)], groups=[(0.0, [on(1, 60)]), (0.0, [on(1, 64)]), (0.0, [on(1, 67)])],
+                  end_at=0.0, before={}, after={})
+    out = BrokenOut()
+
+    async def wait(s):
+        return False
+    with pytest.raises(ConnectionError):
+        asyncio.run(P.perform(out, plan, P.cleanup_messages(), wait))
+    assert out.sent[-1] == P.cleanup_messages()
 
 
 # ------------------------------------------------------------- BLE packets

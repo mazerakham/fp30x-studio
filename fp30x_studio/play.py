@@ -19,8 +19,8 @@ What it does, in order.
    ``t0 + its time``, computed from the start, never by summing deltas, so a
    late event does not push later ones back and nothing drifts over 5.5 minutes.
 3. Expression (CC11) is thinned before sending: a change smaller than 2 is
-   dropped unless it is the last of a run, and no channel gets more than 30 per
-   second. BLE-MIDI moves a few kilobytes a second at best, and a controller
+   dropped unless it is where a ramp lands (its end or a turning point), and no
+   channel gets more than 30 per second. BLE-MIDI moves a few kilobytes a second at best, and a controller
    stream that queues up behind the notes makes them late. ``--dry-run`` prints
    the before/after rates.
 4. On Ctrl-C or at the end: All Sound Off, All Notes Off, Reset All Controllers
@@ -68,6 +68,9 @@ _CHILD_ENV = "FP30X_PLAY_BLE_CHILD"
 _ORDERED_CCS = {6, 38, 96, 97, 98, 99, 100, 101}
 # Bank select is re-sent with each program; channel-mode messages are not state.
 _NOT_STATE_CCS = {0, 32} | set(range(120, 128))
+# What Reset All Controllers resets on this piano (MIDI Implementation, CC121):
+# modulation, expression, Hold 1, portamento, sostenuto, soft; plus bend and pressure.
+_RESET_BY_121 = {1, 11, 64, 65, 66, 67}
 
 
 class Event(NamedTuple):
@@ -99,12 +102,13 @@ class Song:
 
 # ------------------------------------------------------------------ loading
 
-def _kind(msg: bytes) -> int:
-    """Same-time order: note-offs, then controllers and programs, then note-ons."""
-    hi = msg[0] & 0xF0
-    if hi == 0x80 or (hi == 0x90 and msg[2] == 0):
-        return 0
-    return 2 if hi == 0x90 else 1
+def _rank(msg: bytes) -> int:
+    """Same-time order after thinning: controllers and programs, then notes.
+
+    Note-ons and note-offs share a rank so they keep the file's own order; a
+    zero-length note (on and off at one tick) reordered to off-then-on would hang.
+    """
+    return 2 if msg[0] & 0xF0 in (0x80, 0x90) else 1
 
 
 def load(path: str | Path) -> Song:
@@ -201,13 +205,16 @@ def expand_program_changes(events: list[Event]) -> list[Event]:
 # ------------------------------------------------------------------ thinning
 
 def thin_cc(events: list[Event], control: int = 11, min_delta: int = 2,
-            max_rate: float = 30.0, settle: float = 0.25) -> list[Event]:
+            max_rate: float = 30.0, settle: float = 1.0) -> list[Event]:
     """Thin one controller's stream on every channel, keeping where it lands.
 
     Per channel, a change is sent when it differs from the last *sent* value by
-    at least ``min_delta``, or when it is the last of a run (no further change
-    on that channel within ``settle`` seconds), so a ramp always arrives at its
-    true final value. Sends are at least ``1/max_rate`` apart: one that falls
+    at least ``min_delta``, or when it is where a ramp lands: the last change on
+    that channel, one followed by no change for ``settle`` seconds, or a turning
+    point (the next change goes the other way). So a ramp always arrives at its
+    true final value. ``settle`` must exceed the file's controller sampling
+    interval: the orchestration writes CC11 every sixteenth, 0.3-0.4 s at the
+    nocturne's tempos. Sends are at least ``1/max_rate`` apart: one that falls
     sooner is postponed to the earliest allowed time, unless a newer value is
     due by then, in which case the newer one carries it.
     """
@@ -218,13 +225,16 @@ def thin_cc(events: list[Event], control: int = 11, min_delta: int = 2,
         if e.msg[0] & 0xF0 == 0xB0 and e.msg[1] == control:
             series[e.msg[0] & 0x0F].append((i, e))
         else:
-            keep.append((e.t, _kind(e.msg), i, e))
+            keep.append((e.t, _rank(e.msg), i, e))
     for ch, ser in series.items():
         last_v, last_t = None, float("-inf")
         for k, (i, e) in enumerate(ser):
             v = e.msg[2]
             nxt = ser[k + 1][1].t if k + 1 < len(ser) else None
-            end_of_run = nxt is None or nxt - e.t > settle
+            d_in = v - ser[k - 1][1].msg[2] if k else 0
+            d_out = ser[k + 1][1].msg[2] - v if nxt is not None else 0
+            turning = d_in * d_out < 0
+            end_of_run = nxt is None or nxt - e.t > settle or turning
             if v == last_v:
                 continue
             if last_v is not None and abs(v - last_v) < min_delta and not end_of_run:
@@ -317,6 +327,9 @@ def state_at(events: list[Event], at: float) -> list[bytes]:
             c = e.msg[1]
             if c in _ORDERED_CCS:
                 ordered[ch].append(e.msg)
+            elif c == 121:                      # Reset All Controllers clears what it resets
+                ccs[ch] = {k: v for k, v in ccs[ch].items() if k not in _RESET_BY_121}
+                other[ch].clear()
             elif c not in _NOT_STATE_CCS:
                 ccs[ch].pop(c, None)            # re-insert: keep last-set order
                 ccs[ch][c] = e.msg[2]
@@ -424,10 +437,12 @@ def build(song: Song, start: float = 0.0, duration: float | None = None, *, thin
         raise ValueError(f"start {start:.1f} s is outside the file (0-{song.length:.1f} s)")
     expanded = expand_program_changes(song.events)
     before = bandwidth(expanded)
-    sent = thin_cc(expanded, 11, min_delta, max_rate) if thin else expanded
-    after = bandwidth(sent)
+    thin_ = (lambda ev: thin_cc(ev, 11, min_delta, max_rate)) if thin else (lambda ev: ev)
+    after = bandwidth(thin_(expanded))
     until = start + duration if duration is not None else None
-    stream = events_from(sent, start, until)
+    # Cut first, then thin, so the first CC11 after the start point is always sent
+    # and nothing thinned away before the cut can leave a channel on a stale value.
+    stream = thin_(events_from(expanded, start, until))
     # Seek state from the unthinned stream: the true controller values at ``start``.
     setup = setup_messages(song) + (state_at(expanded, start) if start > 0 else [])
     end_at = song.length - start if until is None else min(duration, song.length - start)
@@ -455,18 +470,19 @@ async def stream(out, groups: list[tuple[float, list[bytes]]], end_at: float, *,
                  clock: Callable[[], float] = time.monotonic, wait=None) -> Timing:
     """Send each group at ``t0 + at`` on ``clock``; return lateness stats.
 
-    ``wait(seconds)`` sleeps and returns True if playback was stopped meanwhile;
-    tests pass a fake one that advances a fake clock.
+    ``wait(seconds)`` sleeps (``seconds`` may be 0) and returns True if playback
+    was stopped; it is called before every group, so a stop lands even while
+    the stream runs behind. Tests pass a fake one that advances a fake clock.
     """
     if wait is None:
         async def wait(s: float) -> bool:
-            await asyncio.sleep(s)
+            await asyncio.sleep(max(s, 0))
             return False
     timing = Timing()
     t0 = clock()
     for at, msgs in groups:
         delay = t0 + at - clock()
-        if delay > 0 and await wait(delay):
+        if await wait(max(delay, 0.0)):
             timing.stopped_at = clock() - t0
             return timing
         late = max(0.0, (clock() - t0 - at) * 1000)
@@ -493,28 +509,24 @@ def _describe_echo(echo: list[bytes]) -> str:
     return f"piano sent back {len(echo)} messages (by status: {dict(kinds)}): {head}{' ...' if len(echo) > 12 else ''}"
 
 
-async def _run(transport: str, plan: Plan, cleanup: list[bytes], scan: float, listen: float) -> int:
-    loop = asyncio.get_running_loop()
-    stop = asyncio.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
-
+def stop_waiter(stop: asyncio.Event):
+    """A ``wait`` for :func:`stream` that ends early when ``stop`` is set."""
     async def wait(s: float) -> bool:
+        if stop.is_set():
+            return True
+        if s <= 0:
+            await asyncio.sleep(0)               # let a pending signal callback run
+            return stop.is_set()
         try:
             await asyncio.wait_for(stop.wait(), s)
             return True
         except TimeoutError:
             return False
+    return wait
 
-    if transport == "coremidi":
-        port = T.coremidi_port()
-        if port is None:
-            raise ConnectionError("no CoreMIDI output named like 'FP-30X'. Connect the piano in "
-                                  "Audio MIDI Setup (docs/connecting-the-piano.md), or use --transport ble.")
-        out = T.CoreMidiOut(port)
-        print(f"sending to CoreMIDI port {port!r}", flush=True)
-    else:
-        out = await T.BleOut.connect(scan)   # splits each group to fit the MTU
+
+async def perform(out, plan: Plan, cleanup: list[bytes], wait, listen: float = 0.0) -> Timing | None:
+    """Setup, stream, and cleanup in a ``finally``: whatever happens, the piano is reset."""
     timing = None
     try:
         await out.send(plan.setup)
@@ -531,6 +543,28 @@ async def _run(transport: str, plan: Plan, cleanup: list[bytes], scan: float, li
             where = f"stopped at {timing.stopped_at:.1f} s; " if timing.stopped_at is not None else ""
             print(f"{where}{timing.summary()}", flush=True)
         print(_describe_echo(out.echo), flush=True)
+    return timing
+
+
+async def _run(transport: str, plan: Plan, cleanup: list[bytes], scan: float, listen: float) -> int:
+    loop = asyncio.get_running_loop()
+    stop = asyncio.Event()
+    # SIGHUP too: closing the terminal must still reset the piano.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        loop.add_signal_handler(sig, stop.set)
+
+    if transport == "coremidi":
+        port = T.coremidi_port()
+        if port is None:
+            raise ConnectionError("no CoreMIDI output named like 'FP-30X'. Connect the piano in "
+                                  "Audio MIDI Setup (docs/connecting-the-piano.md), or use --transport ble.")
+        out = T.CoreMidiOut(port)
+        print(f"sending to CoreMIDI port {port!r}", flush=True)
+    else:
+        out = await T.BleOut.connect(scan)   # splits each group to fit the MTU
+    try:
+        timing = await perform(out, plan, cleanup, stop_waiter(stop), listen)
+    finally:
         await out.close()
     return 130 if timing and timing.stopped_at is not None else 0
 
